@@ -1,0 +1,1072 @@
+import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import Papa from "papaparse";
+import {
+  ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid,
+  AreaChart, Area, PieChart, Pie, Cell, Legend, ReferenceLine,
+} from "recharts";
+
+/* ------------------------------------------------------------------ */
+/*  Personal CFO — a personal finance dashboard                        */
+/*  Design: "banker's ledger, modernized" — pine green + paper white,  */
+/*  every figure set in tabular mono like a ledger column.             */
+/* ------------------------------------------------------------------ */
+
+const T = {
+  paper: "#F4F6F2",
+  card: "#FFFFFF",
+  ink: "#16211B",
+  muted: "#67766D",
+  pine: "#143D2B",
+  green: "#1E6B4E",
+  greenSoft: "#E4EFE8",
+  amber: "#B98A2E",
+  amberSoft: "#F6EEDC",
+  red: "#B3402F",
+  redSoft: "#F7E5E1",
+  line: "#E1E7E0",
+};
+
+const CATEGORIES = [
+  "Housing", "Food", "Transportation", "Entertainment", "Travel",
+  "Healthcare", "Utilities", "Shopping", "Investments", "Other",
+];
+
+const CAT_COLORS = {
+  Housing: "#1E6B4E", Food: "#5E8C61", Transportation: "#2F6F8F",
+  Entertainment: "#8C5E86", Travel: "#B98A2E", Healthcare: "#B3402F",
+  Utilities: "#4C6272", Shopping: "#A0693C", Investments: "#143D2B",
+  Other: "#8A9490",
+};
+
+/* ---------------------------- helpers ----------------------------- */
+
+const usd = (n, opts = {}) =>
+  new Intl.NumberFormat("en-US", {
+    style: "currency", currency: "USD",
+    maximumFractionDigits: opts.cents === false ? 0 : 2,
+    minimumFractionDigits: opts.cents === false ? 0 : 2,
+  }).format(n || 0);
+
+const uid = () => Math.random().toString(36).slice(2, 10);
+const todayISO = () => new Date().toISOString().slice(0, 10);
+const parseISO = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
+const daysBetween = (a, b) => Math.round((b - a) / 86400000);
+const fmtDate = (s) =>
+  parseISO(s).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+const fmtDateFull = (s) =>
+  parseISO(s).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+
+const KEYWORDS = [
+  [/rent|mortgage|landlord|apartment|hoa/i, "Housing"],
+  [/grocery|whole foods|trader joe|safeway|kroger|giant|wegmans|aldi|restaurant|chipotle|cava|sweetgreen|doordash|grubhub|ubereats|coffee|starbucks|dunkin|cafe|pizza|taco|deli|bakery|ramen|sushi|thai|bbq/i, "Food"],
+  [/uber(?!eats)|lyft|metro|wmata|amtrak(?!.*vacation)|shell|exxon|chevron|bp |gas station|parking|ezpass|e-zpass|car wash|jiffy lube|autozone/i, "Transportation"],
+  [/netflix|spotify|hulu|disney|hbo|max\b|youtube|prime video|cinema|amc|theater|concert|ticketmaster|steam|playstation|xbox|golf/i, "Entertainment"],
+  [/airline|delta|united|american air|southwest|jetblue|hotel|marriott|hilton|hyatt|airbnb|vrbo|expedia|booking\.com/i, "Travel"],
+  [/pharmacy|cvs|walgreens|doctor|dental|dentist|clinic|hospital|urgent care|copay|optometr|therapy/i, "Healthcare"],
+  [/electric|pepco|dominion|water bill|internet|comcast|xfinity|verizon|t-mobile|at&t|utility|trash|sewer/i, "Utilities"],
+  [/amazon|target|walmart|best buy|costco|ikea|nike|nordstrom|zara|uniqlo|etsy|apple store|rei/i, "Shopping"],
+  [/vanguard|fidelity|schwab|robinhood|brokerage|401k|ira contribution|coinbase|etf/i, "Investments"],
+];
+
+const autoCategory = (desc = "") => {
+  for (const [re, cat] of KEYWORDS) if (re.test(desc)) return cat;
+  return "Other";
+};
+
+const monthKey = (iso) => iso.slice(0, 7);
+
+/* ------------------------- sample data ---------------------------- */
+
+function makeSampleData() {
+  const now = new Date();
+  const iso = (d) => d.toISOString().slice(0, 10);
+  const daysAgo = (n) => { const d = new Date(now); d.setDate(d.getDate() - n); return iso(d); };
+  const tx = [];
+  const add = (n, desc, amount) => tx.push({ id: uid(), date: daysAgo(n), desc, amount, category: autoCategory(desc) });
+
+  for (let m = 0; m < 3; m++) {
+    const base = m * 30;
+    add(base + 1, "Employer payroll — direct deposit", 3050);
+    add(base + 16, "Employer payroll — direct deposit", 3050);
+    add(base + 2, "Rent — Union Station Apartments", -1850);
+    add(base + 3, "Pepco electric", -74 - m * 6);
+    add(base + 3, "Comcast Xfinity internet", -65);
+    add(base + 5, "Vanguard brokerage transfer", -400);
+    add(base + 6, "Trader Joe's", -82.4);
+    add(base + 9, "Whole Foods Market", -64.1);
+    add(base + 12, "Safeway", -58.75);
+    add(base + 20, "Trader Joe's", -71.3);
+    add(base + 7, "Chipotle", -13.85);
+    add(base + 10, "Sweetgreen", -15.4);
+    add(base + 14, "Starbucks", -6.75);
+    add(base + 18, "Starbucks", -7.1);
+    add(base + 22, "Cava", -14.2);
+    add(base + 8, "WMATA Metro reload", -40);
+    add(base + 15, "Uber trip", -18.6);
+    add(base + 11, "Netflix", -15.49);
+    add(base + 13, "Spotify Premium", -11.99);
+    add(base + 17, "Amazon marketplace", -43.9 - m * 11);
+    add(base + 21, "Target", -37.25);
+    add(base + 24, "CVS Pharmacy", -22.5);
+    add(base + 26, "AMC Theatres", -19);
+  }
+  // Recent-week anomalies for the insights engine to catch
+  add(2, "Delta Air Lines", -412.6);
+  add(3, "Marriott hotel deposit", -189);
+  add(4, "Nike.com", -128.5);
+  add(1, "Starbucks", -6.75);
+  add(5, "Trader Joe's", -77.2);
+
+  const history = [];
+  let net = 24800;
+  for (let m = 8; m >= 1; m--) {
+    const d = new Date(now); d.setMonth(d.getMonth() - m); d.setDate(1);
+    net += 550 + Math.round(Math.sin(m) * 220);
+    history.push({ date: iso(d), net });
+  }
+
+  return {
+    accounts: { checking: 3420.55, savings: 12250.0, investment: 15840.9 },
+    transactions: tx.sort((a, b) => (a.date < b.date ? 1 : -1)),
+    budgets: {
+      Housing: 1900, Food: 550, Transportation: 160, Entertainment: 120,
+      Travel: 250, Healthcare: 80, Utilities: 160, Shopping: 200,
+      Investments: 400, Other: 100,
+    },
+    assets: [
+      { id: uid(), name: "Roth IRA", value: 8900 },
+      { id: uid(), name: "Golf equipment (resale est.)", value: 1200 },
+    ],
+    liabilities: [
+      { id: uid(), name: "Credit card balance", value: 640 },
+      { id: uid(), name: "Student loan", value: 6800 },
+    ],
+    history: [...history, { date: todayISO(), net: 3420.55 + 12250 + 15840.9 + 8900 + 1200 - 640 - 6800 }],
+    subs: [
+      { id: uid(), name: "Netflix", amount: 15.49, cycle: "monthly", nextDate: daysAgo(-3) },
+      { id: uid(), name: "Spotify Premium", amount: 11.99, cycle: "monthly", nextDate: daysAgo(-9) },
+      { id: uid(), name: "Amazon Prime", amount: 139, cycle: "yearly", nextDate: daysAgo(-52) },
+      { id: uid(), name: "iCloud+ storage", amount: 2.99, cycle: "monthly", nextDate: daysAgo(-15) },
+      { id: uid(), name: "Golf club membership", amount: 85, cycle: "monthly", nextDate: daysAgo(-1) },
+    ],
+  };
+}
+
+const EMPTY_STATE = {
+  accounts: { checking: 0, savings: 0, investment: 0 },
+  transactions: [],
+  budgets: Object.fromEntries(CATEGORIES.map((c) => [c, 0])),
+  assets: [],
+  liabilities: [],
+  history: [],
+  subs: [],
+};
+
+/* --------------------------- storage ------------------------------ */
+
+const STORE_KEY = "personal-cfo-state-v1";
+
+async function loadState() {
+  try {
+    const res = await window.storage.get(STORE_KEY);
+    if (res && res.value) return JSON.parse(res.value);
+  } catch (e) { /* key not found yet */ }
+  return null;
+}
+
+/* ----------------------------- UI bits ---------------------------- */
+
+const GlobalStyle = () => (
+  <style>{`
+    @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+    .cfo-root { font-family: 'Space Grotesk', system-ui, sans-serif; color: ${T.ink}; }
+    .cfo-num { font-family: 'IBM Plex Mono', ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+    .cfo-eyebrow { font-family: 'IBM Plex Mono', monospace; font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: ${T.muted}; }
+    .cfo-card { background: ${T.card}; border: 1px solid ${T.line}; border-radius: 14px; }
+    .cfo-input { border: 1px solid ${T.line}; border-radius: 8px; padding: 8px 10px; font-size: 14px; background: #fff; width: 100%; }
+    .cfo-input:focus { outline: 2px solid ${T.green}; outline-offset: 1px; }
+    .cfo-btn { border-radius: 999px; padding: 8px 16px; font-weight: 500; font-size: 14px; cursor: pointer; border: 1px solid transparent; }
+    .cfo-btn:focus-visible { outline: 2px solid ${T.pine}; outline-offset: 2px; }
+    .cfo-btn-primary { background: ${T.pine}; color: #fff; }
+    .cfo-btn-primary:hover { background: ${T.green}; }
+    .cfo-btn-ghost { background: transparent; color: ${T.pine}; border-color: ${T.line}; }
+    .cfo-btn-ghost:hover { background: ${T.greenSoft}; }
+    .cfo-tab { border-radius: 10px; padding: 9px 12px; font-size: 14px; font-weight: 500; color: ${T.muted}; cursor: pointer; border: none; background: transparent; text-align: left; width: 100%; }
+    .cfo-tab:hover { color: ${T.ink}; background: ${T.greenSoft}; }
+    .cfo-tab.active { background: ${T.pine}; color: #fff; }
+    .cfo-ledger-row { border-bottom: 1px solid ${T.line}; }
+    .cfo-ledger-row:last-child { border-bottom: none; }
+    @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+  `}</style>
+);
+
+const Pill = ({ tone = "muted", children }) => {
+  const map = {
+    green: [T.greenSoft, T.green], amber: [T.amberSoft, T.amber],
+    red: [T.redSoft, T.red], muted: ["#EEF1EC", T.muted],
+  };
+  const [bg, fg] = map[tone];
+  return (
+    <span className="cfo-num" style={{ background: bg, color: fg, borderRadius: 999, padding: "3px 9px", fontSize: 11, fontWeight: 600, whiteSpace: "nowrap" }}>
+      {children}
+    </span>
+  );
+};
+
+const Card = ({ children, className = "", style }) => (
+  <div className={`cfo-card p-4 md:p-5 ${className}`} style={style}>{children}</div>
+);
+
+const SectionTitle = ({ eyebrow, title, right }) => (
+  <div className="flex items-end justify-between gap-3 mb-4 flex-wrap">
+    <div>
+      <div className="cfo-eyebrow">{eyebrow}</div>
+      <h2 className="text-xl md:text-2xl font-bold" style={{ letterSpacing: "-0.01em" }}>{title}</h2>
+    </div>
+    {right}
+  </div>
+);
+
+/* --------------------------- pages -------------------------------- */
+
+function Dashboard({ state, metrics, setPage }) {
+  const { accounts } = state;
+  const { netWorth, income, spending, savingsRate, catSpend, monthLabel } = metrics;
+
+  const pieData = Object.entries(catSpend)
+    .filter(([, v]) => v > 0)
+    .map(([name, value]) => ({ name, value: Math.round(value * 100) / 100 }))
+    .sort((a, b) => b.value - a.value);
+
+  const balances = [
+    { label: "Checking", value: accounts.checking },
+    { label: "Savings", value: accounts.savings },
+    { label: "Investments", value: accounts.investment },
+  ];
+
+  return (
+    <div className="space-y-5">
+      {/* Hero: the ledger line */}
+      <div className="cfo-card overflow-hidden" style={{ background: T.pine, border: "none" }}>
+        <div className="p-5 md:p-7">
+          <div className="cfo-eyebrow" style={{ color: "#9DBFAD" }}>Net worth · as of today</div>
+          <div className="cfo-num text-4xl md:text-5xl font-semibold mt-1" style={{ color: "#fff" }}>
+            {usd(netWorth)}
+          </div>
+          <div className="mt-4 grid grid-cols-1 sm:grid-cols-3 gap-2">
+            {balances.map((b) => (
+              <div key={b.label} className="rounded-lg px-3 py-2" style={{ background: "rgba(255,255,255,0.08)" }}>
+                <div className="cfo-eyebrow" style={{ color: "#9DBFAD" }}>{b.label}</div>
+                <div className="cfo-num text-lg font-medium" style={{ color: "#fff" }}>{usd(b.value)}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Month figures */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <Card>
+          <div className="cfo-eyebrow">{monthLabel} income</div>
+          <div className="cfo-num text-2xl font-semibold mt-1" style={{ color: T.green }}>{usd(income)}</div>
+        </Card>
+        <Card>
+          <div className="cfo-eyebrow">{monthLabel} spending</div>
+          <div className="cfo-num text-2xl font-semibold mt-1" style={{ color: T.red }}>{usd(spending)}</div>
+        </Card>
+        <Card>
+          <div className="cfo-eyebrow">Savings rate</div>
+          <div className="cfo-num text-2xl font-semibold mt-1">
+            {income > 0 ? `${savingsRate.toFixed(0)}%` : "—"}
+          </div>
+          <div className="text-xs mt-1" style={{ color: T.muted }}>
+            {income > 0 ? `${usd(income - spending)} kept this month` : "No income recorded this month"}
+          </div>
+        </Card>
+      </div>
+
+      {/* Spending mix */}
+      <Card>
+        <SectionTitle eyebrow="Where it went" title={`${monthLabel} spending by category`}
+          right={<button className="cfo-btn cfo-btn-ghost" onClick={() => setPage("transactions")}>View transactions</button>} />
+        {pieData.length === 0 ? (
+          <EmptyNote text="No spending recorded this month yet. Import a CSV on the Transactions page to get started." />
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
+            <div style={{ height: 240 }}>
+              <ResponsiveContainer>
+                <PieChart>
+                  <Pie data={pieData} dataKey="value" nameKey="name" innerRadius={62} outerRadius={95} paddingAngle={2}>
+                    {pieData.map((d) => <Cell key={d.name} fill={CAT_COLORS[d.name] || T.muted} />)}
+                  </Pie>
+                  <Tooltip formatter={(v) => usd(v)} />
+                </PieChart>
+              </ResponsiveContainer>
+            </div>
+            <div>
+              {pieData.slice(0, 6).map((d) => (
+                <div key={d.name} className="cfo-ledger-row flex items-center justify-between py-2">
+                  <div className="flex items-center gap-2">
+                    <span style={{ width: 10, height: 10, borderRadius: 3, background: CAT_COLORS[d.name], display: "inline-block" }} />
+                    <span className="text-sm">{d.name}</span>
+                  </div>
+                  <span className="cfo-num text-sm font-medium">{usd(d.value)}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}
+
+function EmptyNote({ text }) {
+  return (
+    <div className="rounded-lg p-4 text-sm" style={{ background: T.paper, color: T.muted }}>
+      {text}
+    </div>
+  );
+}
+
+/* ------------------------- transactions --------------------------- */
+
+function Transactions({ state, update }) {
+  const [importMsg, setImportMsg] = useState(null);
+  const [filter, setFilter] = useState("All");
+  const [draft, setDraft] = useState({ date: todayISO(), desc: "", amount: "" });
+  const fileRef = useRef(null);
+
+  const handleFile = (file) => {
+    if (!file) return;
+    Papa.parse(file, {
+      header: true, skipEmptyLines: true,
+      complete: (res) => {
+        const rows = res.data || [];
+        const cols = (res.meta.fields || []).map((f) => f.toLowerCase().trim());
+        const find = (...names) => {
+          const i = cols.findIndex((c) => names.some((n) => c.includes(n)));
+          return i >= 0 ? res.meta.fields[i] : null;
+        };
+        const dateCol = find("date", "posted");
+        const descCol = find("description", "memo", "payee", "name", "merchant", "detail");
+        const amtCol = find("amount");
+        const debitCol = find("debit", "withdrawal");
+        const creditCol = find("credit", "deposit");
+        if (!dateCol || (!amtCol && !debitCol && !creditCol)) {
+          setImportMsg({ tone: "red", text: "Couldn't find date and amount columns. Expected headers like Date, Description, Amount (or Debit / Credit)." });
+          return;
+        }
+        const parsed = [];
+        for (const row of rows) {
+          const rawDate = row[dateCol];
+          if (!rawDate) continue;
+          const d = new Date(rawDate);
+          if (isNaN(d)) continue;
+          let amount;
+          if (amtCol && row[amtCol] !== "" && row[amtCol] != null) {
+            amount = parseFloat(String(row[amtCol]).replace(/[$,()]/g, (m) => (m === "(" ? "-" : m === ")" ? "" : "")));
+          } else {
+            const deb = debitCol ? parseFloat(String(row[debitCol] || "").replace(/[$,]/g, "")) : NaN;
+            const cred = creditCol ? parseFloat(String(row[creditCol] || "").replace(/[$,]/g, "")) : NaN;
+            amount = !isNaN(deb) && deb !== 0 ? -Math.abs(deb) : !isNaN(cred) ? Math.abs(cred) : NaN;
+          }
+          if (isNaN(amount)) continue;
+          const desc = descCol ? String(row[descCol]).trim() : "Imported transaction";
+          parsed.push({ id: uid(), date: d.toISOString().slice(0, 10), desc, amount, category: autoCategory(desc) });
+        }
+        if (parsed.length === 0) {
+          setImportMsg({ tone: "red", text: "No usable rows found in that file." });
+          return;
+        }
+        update((s) => ({ ...s, transactions: [...parsed, ...s.transactions].sort((a, b) => (a.date < b.date ? 1 : -1)) }));
+        const auto = parsed.filter((t) => t.category !== "Other").length;
+        setImportMsg({ tone: "green", text: `Imported ${parsed.length} transactions — ${auto} auto-categorized, ${parsed.length - auto} marked Other for review.` });
+      },
+      error: () => setImportMsg({ tone: "red", text: "That file couldn't be read as CSV." }),
+    });
+    if (fileRef.current) fileRef.current.value = "";
+  };
+
+  const setCategory = (id, category) =>
+    update((s) => ({ ...s, transactions: s.transactions.map((t) => (t.id === id ? { ...t, category } : t)) }));
+
+  const remove = (id) => update((s) => ({ ...s, transactions: s.transactions.filter((t) => t.id !== id) }));
+
+  const addManual = () => {
+    const amount = parseFloat(draft.amount);
+    if (!draft.desc || isNaN(amount)) return;
+    const t = { id: uid(), date: draft.date, desc: draft.desc, amount, category: autoCategory(draft.desc) };
+    update((s) => ({ ...s, transactions: [t, ...s.transactions].sort((a, b) => (a.date < b.date ? 1 : -1)) }));
+    setDraft({ date: todayISO(), desc: "", amount: "" });
+  };
+
+  const shown = state.transactions.filter((t) => filter === "All" || t.category === filter).slice(0, 200);
+
+  return (
+    <div className="space-y-5">
+      <SectionTitle eyebrow="The ledger" title="Transactions"
+        right={
+          <div className="flex gap-2">
+            <input ref={fileRef} type="file" accept=".csv,text/csv" style={{ display: "none" }}
+              onChange={(e) => handleFile(e.target.files && e.target.files[0])} />
+            <button className="cfo-btn cfo-btn-primary" onClick={() => fileRef.current && fileRef.current.click()}>
+              Import CSV
+            </button>
+          </div>
+        } />
+
+      {importMsg && (
+        <div className="rounded-lg p-3 text-sm" style={{
+          background: importMsg.tone === "green" ? T.greenSoft : T.redSoft,
+          color: importMsg.tone === "green" ? T.green : T.red,
+        }}>
+          {importMsg.text}
+        </div>
+      )}
+
+      <Card>
+        <div className="cfo-eyebrow mb-2">Add a transaction</div>
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+          <input className="cfo-input" type="date" value={draft.date} aria-label="Date"
+            onChange={(e) => setDraft({ ...draft, date: e.target.value })} />
+          <input className="cfo-input sm:col-span-2" placeholder="Description (e.g. Trader Joe's)" value={draft.desc}
+            onChange={(e) => setDraft({ ...draft, desc: e.target.value })} />
+          <div className="flex gap-2">
+            <input className="cfo-input" placeholder="-45.00" value={draft.amount} inputMode="decimal" aria-label="Amount"
+              onChange={(e) => setDraft({ ...draft, amount: e.target.value })} />
+            <button className="cfo-btn cfo-btn-primary" onClick={addManual}>Add</button>
+          </div>
+        </div>
+        <div className="text-xs mt-2" style={{ color: T.muted }}>
+          Use negative amounts for spending, positive for income. Categories are assigned automatically and can be changed below.
+        </div>
+      </Card>
+
+      <Card>
+        <div className="flex items-center justify-between mb-3 gap-2 flex-wrap">
+          <div className="cfo-eyebrow">{shown.length} shown</div>
+          <select className="cfo-input" style={{ width: "auto" }} value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Filter by category">
+            <option>All</option>
+            {CATEGORIES.map((c) => <option key={c}>{c}</option>)}
+          </select>
+        </div>
+        {shown.length === 0 ? (
+          <EmptyNote text="No transactions yet. Import a CSV from your bank, or add one above." />
+        ) : (
+          <div>
+            {shown.map((t) => (
+              <div key={t.id} className="cfo-ledger-row py-2.5 flex items-center gap-3 flex-wrap sm:flex-nowrap">
+                <div className="cfo-num text-xs" style={{ color: T.muted, width: 58, flexShrink: 0 }}>{fmtDate(t.date)}</div>
+                <div className="flex-1 min-w-0">
+                  <div className="text-sm truncate">{t.desc}</div>
+                </div>
+                <select className="cfo-input" style={{ width: 138, padding: "4px 8px", fontSize: 12 }}
+                  value={t.category} onChange={(e) => setCategory(t.id, e.target.value)} aria-label={`Category for ${t.desc}`}>
+                  {CATEGORIES.map((c) => <option key={c}>{c}</option>)}
+                </select>
+                <div className="cfo-num text-sm font-medium" style={{ width: 96, textAlign: "right", color: t.amount < 0 ? T.ink : T.green }}>
+                  {t.amount < 0 ? usd(t.amount) : `+${usd(t.amount)}`}
+                </div>
+                <button className="cfo-btn cfo-btn-ghost" style={{ padding: "2px 10px", fontSize: 12 }} onClick={() => remove(t.id)} aria-label="Delete transaction">✕</button>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}
+
+/* ---------------------------- budget ------------------------------ */
+
+function Budget({ state, update, metrics }) {
+  const { catSpend, monthLabel } = metrics;
+  const data = CATEGORIES.map((c) => ({
+    name: c, Target: state.budgets[c] || 0, Actual: Math.round((catSpend[c] || 0) * 100) / 100,
+  }));
+
+  const setBudget = (c, v) =>
+    update((s) => ({ ...s, budgets: { ...s.budgets, [c]: v === "" ? 0 : Math.max(0, parseFloat(v) || 0) } }));
+
+  const totalTarget = data.reduce((a, d) => a + d.Target, 0);
+  const totalActual = data.reduce((a, d) => a + d.Actual, 0);
+
+  return (
+    <div className="space-y-5">
+      <SectionTitle eyebrow="Spending plan" title={`${monthLabel} budget`}
+        right={<Pill tone={totalActual > totalTarget && totalTarget > 0 ? "red" : "green"}>
+          {usd(totalActual, { cents: false })} of {usd(totalTarget, { cents: false })}
+        </Pill>} />
+
+      <Card>
+        <div style={{ height: 300 }}>
+          <ResponsiveContainer>
+            <BarChart data={data.filter((d) => d.Target > 0 || d.Actual > 0)} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke={T.line} vertical={false} />
+              <XAxis dataKey="name" tick={{ fontSize: 11 }} interval={0} angle={-28} textAnchor="end" height={64} />
+              <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => `$${v}`} width={54} />
+              <Tooltip formatter={(v) => usd(v)} />
+              <Legend />
+              <Bar dataKey="Target" fill="#C9D8CF" radius={[4, 4, 0, 0]} />
+              <Bar dataKey="Actual" fill={T.green} radius={[4, 4, 0, 0]} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </Card>
+
+      <Card>
+        <div className="cfo-eyebrow mb-2">Targets & progress</div>
+        {CATEGORIES.map((c) => {
+          const target = state.budgets[c] || 0;
+          const actual = catSpend[c] || 0;
+          const pct = target > 0 ? Math.min(100, (actual / target) * 100) : 0;
+          const over = target > 0 && actual > target;
+          return (
+            <div key={c} className="cfo-ledger-row py-3">
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex items-center gap-2" style={{ minWidth: 150 }}>
+                  <span style={{ width: 10, height: 10, borderRadius: 3, background: CAT_COLORS[c], display: "inline-block" }} />
+                  <span className="text-sm font-medium">{c}</span>
+                  {over && <Pill tone="red">over by {usd(actual - target, { cents: false })}</Pill>}
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="cfo-num text-sm" style={{ color: T.muted }}>{usd(actual)}</span>
+                  <span style={{ color: T.muted }}>/</span>
+                  <div className="flex items-center gap-1">
+                    <span style={{ color: T.muted }}>$</span>
+                    <input className="cfo-input cfo-num" style={{ width: 88, padding: "4px 8px" }} inputMode="decimal"
+                      value={target || ""} placeholder="0" aria-label={`${c} monthly target`}
+                      onChange={(e) => setBudget(c, e.target.value)} />
+                  </div>
+                </div>
+              </div>
+              <div className="mt-2 rounded-full overflow-hidden" style={{ height: 6, background: "#EDF1EC" }}>
+                <div style={{ width: `${pct}%`, height: "100%", background: over ? T.red : CAT_COLORS[c], borderRadius: 999 }} />
+              </div>
+            </div>
+          );
+        })}
+      </Card>
+    </div>
+  );
+}
+
+/* --------------------------- net worth ---------------------------- */
+
+function NetWorth({ state, update, metrics }) {
+  const { netWorth } = metrics;
+  const [newAsset, setNewAsset] = useState({ name: "", value: "" });
+  const [newLiab, setNewLiab] = useState({ name: "", value: "" });
+
+  const setAccount = (k, v) =>
+    update((s) => ({ ...s, accounts: { ...s.accounts, [k]: v === "" ? 0 : parseFloat(v) || 0 } }));
+
+  const addItem = (kind, item, reset) => {
+    const value = parseFloat(item.value);
+    if (!item.name || isNaN(value)) return;
+    update((s) => ({ ...s, [kind]: [...s[kind], { id: uid(), name: item.name, value }] }));
+    reset({ name: "", value: "" });
+  };
+  const removeItem = (kind, id) => update((s) => ({ ...s, [kind]: s[kind].filter((i) => i.id !== id) }));
+  const editItem = (kind, id, v) =>
+    update((s) => ({ ...s, [kind]: s[kind].map((i) => (i.id === id ? { ...i, value: parseFloat(v) || 0 } : i)) }));
+
+  const snapshot = () =>
+    update((s) => {
+      const hist = s.history.filter((h) => h.date !== todayISO());
+      return { ...s, history: [...hist, { date: todayISO(), net: netWorth }].sort((a, b) => (a.date > b.date ? 1 : -1)) };
+    });
+
+  const chartData = state.history.map((h) => ({ ...h, label: fmtDate(h.date) }));
+
+  const totalAssets = state.accounts.checking + state.accounts.savings + state.accounts.investment +
+    state.assets.reduce((a, x) => a + x.value, 0);
+  const totalLiab = state.liabilities.reduce((a, x) => a + x.value, 0);
+
+  const ItemList = ({ kind, items, tone }) => (
+    <div>
+      {items.map((i) => (
+        <div key={i.id} className="cfo-ledger-row py-2 flex items-center gap-2">
+          <div className="flex-1 text-sm truncate">{i.name}</div>
+          <div className="flex items-center gap-1">
+            <span style={{ color: T.muted }}>$</span>
+            <input className="cfo-input cfo-num" style={{ width: 100, padding: "4px 8px" }} inputMode="decimal"
+              value={i.value} aria-label={`${i.name} value`} onChange={(e) => editItem(kind, i.id, e.target.value)} />
+          </div>
+          <button className="cfo-btn cfo-btn-ghost" style={{ padding: "2px 10px", fontSize: 12 }} onClick={() => removeItem(kind, i.id)} aria-label={`Remove ${i.name}`}>✕</button>
+        </div>
+      ))}
+      {items.length === 0 && <EmptyNote text={tone === "asset" ? "No other assets tracked yet." : "No liabilities tracked — enjoy it."} />}
+    </div>
+  );
+
+  return (
+    <div className="space-y-5">
+      <SectionTitle eyebrow="The balance sheet" title="Net worth"
+        right={<button className="cfo-btn cfo-btn-primary" onClick={snapshot}>Save today's snapshot</button>} />
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <Card><div className="cfo-eyebrow">Total assets</div>
+          <div className="cfo-num text-2xl font-semibold mt-1" style={{ color: T.green }}>{usd(totalAssets)}</div></Card>
+        <Card><div className="cfo-eyebrow">Total liabilities</div>
+          <div className="cfo-num text-2xl font-semibold mt-1" style={{ color: T.red }}>{usd(totalLiab)}</div></Card>
+        <Card style={{ background: T.pine, border: "none" }}>
+          <div className="cfo-eyebrow" style={{ color: "#9DBFAD" }}>Net worth</div>
+          <div className="cfo-num text-2xl font-semibold mt-1" style={{ color: "#fff" }}>{usd(netWorth)}</div></Card>
+      </div>
+
+      <Card>
+        <div className="cfo-eyebrow mb-3">Trend</div>
+        {chartData.length < 2 ? (
+          <EmptyNote text="Save a snapshot on at least two different days to see the trend line build." />
+        ) : (
+          <div style={{ height: 240 }}>
+            <ResponsiveContainer>
+              <AreaChart data={chartData} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                <defs>
+                  <linearGradient id="nwFill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor={T.green} stopOpacity={0.28} />
+                    <stop offset="100%" stopColor={T.green} stopOpacity={0} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" stroke={T.line} vertical={false} />
+                <XAxis dataKey="label" tick={{ fontSize: 11 }} />
+                <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => `$${Math.round(v / 1000)}k`} width={48} domain={["auto", "auto"]} />
+                <Tooltip formatter={(v) => usd(v)} />
+                <Area type="monotone" dataKey="net" name="Net worth" stroke={T.green} strokeWidth={2} fill="url(#nwFill)" />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        )}
+      </Card>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <Card>
+          <div className="cfo-eyebrow mb-2">Cash & investment accounts</div>
+          {[["checking", "Checking"], ["savings", "Savings"], ["investment", "Investments"]].map(([k, label]) => (
+            <div key={k} className="cfo-ledger-row py-2 flex items-center justify-between gap-2">
+              <span className="text-sm">{label}</span>
+              <div className="flex items-center gap-1">
+                <span style={{ color: T.muted }}>$</span>
+                <input className="cfo-input cfo-num" style={{ width: 120, padding: "4px 8px" }} inputMode="decimal"
+                  value={state.accounts[k]} aria-label={`${label} balance`} onChange={(e) => setAccount(k, e.target.value)} />
+              </div>
+            </div>
+          ))}
+          <div className="cfo-eyebrow mt-5 mb-2">Other assets</div>
+          <ItemList kind="assets" items={state.assets} tone="asset" />
+          <div className="flex gap-2 mt-3">
+            <input className="cfo-input" placeholder="Asset name" value={newAsset.name}
+              onChange={(e) => setNewAsset({ ...newAsset, name: e.target.value })} />
+            <input className="cfo-input" style={{ width: 110 }} placeholder="Value" inputMode="decimal" value={newAsset.value}
+              onChange={(e) => setNewAsset({ ...newAsset, value: e.target.value })} />
+            <button className="cfo-btn cfo-btn-ghost" onClick={() => addItem("assets", newAsset, setNewAsset)}>Add</button>
+          </div>
+        </Card>
+
+        <Card>
+          <div className="cfo-eyebrow mb-2">Liabilities</div>
+          <ItemList kind="liabilities" items={state.liabilities} tone="liab" />
+          <div className="flex gap-2 mt-3">
+            <input className="cfo-input" placeholder="Liability name" value={newLiab.name}
+              onChange={(e) => setNewLiab({ ...newLiab, name: e.target.value })} />
+            <input className="cfo-input" style={{ width: 110 }} placeholder="Value" inputMode="decimal" value={newLiab.value}
+              onChange={(e) => setNewLiab({ ...newLiab, value: e.target.value })} />
+            <button className="cfo-btn cfo-btn-ghost" onClick={() => addItem("liabilities", newLiab, setNewLiab)}>Add</button>
+          </div>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------- subscriptions -------------------------- */
+
+function Subscriptions({ state, update }) {
+  const [draft, setDraft] = useState({ name: "", amount: "", cycle: "monthly", nextDate: todayISO() });
+
+  const monthlyTotal = state.subs.reduce((a, s) => a + (s.cycle === "yearly" ? s.amount / 12 : s.amount), 0);
+  const today = parseISO(todayISO());
+
+  const withDays = state.subs
+    .map((s) => ({ ...s, days: daysBetween(today, parseISO(s.nextDate)) }))
+    .sort((a, b) => a.days - b.days);
+
+  const addSub = () => {
+    const amount = parseFloat(draft.amount);
+    if (!draft.name || isNaN(amount)) return;
+    update((s) => ({ ...s, subs: [...s.subs, { id: uid(), name: draft.name, amount, cycle: draft.cycle, nextDate: draft.nextDate }] }));
+    setDraft({ name: "", amount: "", cycle: "monthly", nextDate: todayISO() });
+  };
+  const removeSub = (id) => update((s) => ({ ...s, subs: s.subs.filter((x) => x.id !== id) }));
+  const markRenewed = (sub) =>
+    update((s) => ({
+      ...s,
+      subs: s.subs.map((x) => {
+        if (x.id !== sub.id) return x;
+        const d = parseISO(x.nextDate);
+        if (x.cycle === "yearly") d.setFullYear(d.getFullYear() + 1); else d.setMonth(d.getMonth() + 1);
+        return { ...x, nextDate: d.toISOString().slice(0, 10) };
+      }),
+    }));
+
+  const dueSoon = withDays.filter((s) => s.days >= 0 && s.days <= 7);
+
+  return (
+    <div className="space-y-5">
+      <SectionTitle eyebrow="Recurring commitments" title="Subscriptions"
+        right={<Pill tone="green">{usd(monthlyTotal)} / month</Pill>} />
+
+      {dueSoon.length > 0 && (
+        <div className="rounded-xl p-4" style={{ background: T.amberSoft, border: `1px solid ${T.amber}33` }}>
+          <div className="cfo-eyebrow" style={{ color: T.amber }}>Renewal alerts</div>
+          <div className="mt-1 space-y-1">
+            {dueSoon.map((s) => (
+              <div key={s.id} className="text-sm">
+                <strong>{s.name}</strong> renews {s.days === 0 ? "today" : s.days === 1 ? "tomorrow" : `in ${s.days} days`} — <span className="cfo-num">{usd(s.amount)}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <Card>
+        <div className="cfo-eyebrow mb-2">Add a subscription</div>
+        <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+          <input className="cfo-input sm:col-span-2" placeholder="Name (e.g. Netflix)" value={draft.name}
+            onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
+          <input className="cfo-input" placeholder="Amount" inputMode="decimal" value={draft.amount} aria-label="Amount"
+            onChange={(e) => setDraft({ ...draft, amount: e.target.value })} />
+          <select className="cfo-input" value={draft.cycle} onChange={(e) => setDraft({ ...draft, cycle: e.target.value })} aria-label="Billing cycle">
+            <option value="monthly">Monthly</option>
+            <option value="yearly">Yearly</option>
+          </select>
+          <div className="flex gap-2">
+            <input className="cfo-input" type="date" value={draft.nextDate} aria-label="Next renewal date"
+              onChange={(e) => setDraft({ ...draft, nextDate: e.target.value })} />
+            <button className="cfo-btn cfo-btn-primary" onClick={addSub}>Add</button>
+          </div>
+        </div>
+      </Card>
+
+      <Card>
+        {withDays.length === 0 ? (
+          <EmptyNote text="No subscriptions tracked yet. Add the ones that quietly hit your card every month." />
+        ) : (
+          withDays.map((s) => (
+            <div key={s.id} className="cfo-ledger-row py-3 flex items-center gap-3 flex-wrap sm:flex-nowrap">
+              <div className="flex-1 min-w-0">
+                <div className="text-sm font-medium truncate">{s.name}</div>
+                <div className="text-xs" style={{ color: T.muted }}>
+                  {s.cycle === "yearly" ? `Yearly · ${usd(s.amount / 12)}/mo equivalent` : "Monthly"} · next {fmtDateFull(s.nextDate)}
+                </div>
+              </div>
+              {s.days < 0 ? <Pill tone="red">past due date</Pill>
+                : s.days <= 2 ? <Pill tone="red">renews {s.days === 0 ? "today" : s.days === 1 ? "tomorrow" : "in 2 days"}</Pill>
+                : s.days <= 7 ? <Pill tone="amber">renews in {s.days} days</Pill>
+                : <Pill>in {s.days} days</Pill>}
+              <div className="cfo-num text-sm font-medium" style={{ width: 84, textAlign: "right" }}>{usd(s.amount)}</div>
+              <button className="cfo-btn cfo-btn-ghost" style={{ padding: "4px 12px", fontSize: 12 }} onClick={() => markRenewed(s)}>Renewed ↻</button>
+              <button className="cfo-btn cfo-btn-ghost" style={{ padding: "4px 10px", fontSize: 12 }} onClick={() => removeSub(s.id)} aria-label={`Remove ${s.name}`}>✕</button>
+            </div>
+          ))
+        )}
+      </Card>
+    </div>
+  );
+}
+
+/* --------------------------- insights ----------------------------- */
+
+function buildInsights(state, metrics) {
+  const tx = state.transactions;
+  const today = parseISO(todayISO());
+  const inWindow = (t, from, to) => { const d = parseISO(t.date); return d >= from && d < to; };
+  const ago = (n) => { const d = new Date(today); d.setDate(d.getDate() - n); return d; };
+  const tomorrow = ago(-1);
+
+  const weekTx = tx.filter((t) => t.amount < 0 && inWindow(t, ago(7), tomorrow));
+  const weekSpend = weekTx.reduce((a, t) => a - t.amount, 0);
+
+  const weekByCat = {};
+  for (const t of weekTx) weekByCat[t.category] = (weekByCat[t.category] || 0) - t.amount;
+
+  const insights = { largest: null, unusual: [], overruns: [], savings: [], weekSpend, weekCount: weekTx.length };
+
+  // 1. Largest spending category this week
+  const sorted = Object.entries(weekByCat).sort((a, b) => b[1] - a[1]);
+  if (sorted.length) {
+    const [cat, amt] = sorted[0];
+    insights.largest = { cat, amt, share: weekSpend > 0 ? (amt / weekSpend) * 100 : 0 };
+  }
+
+  // 2. Unusual spending vs trailing 4-week average
+  for (const cat of CATEGORIES) {
+    const thisWeek = weekByCat[cat] || 0;
+    if (thisWeek < 40) continue;
+    let priorTotal = 0;
+    for (let w = 1; w <= 4; w++) {
+      priorTotal += tx.filter((t) => t.amount < 0 && t.category === cat && inWindow(t, ago(7 * (w + 1)), ago(7 * w)))
+        .reduce((a, t) => a - t.amount, 0);
+    }
+    const avg = priorTotal / 4;
+    if (avg > 0 && thisWeek > avg * 1.75) {
+      insights.unusual.push({ cat, thisWeek, avg, mult: thisWeek / avg });
+    } else if (avg === 0 && thisWeek > 100) {
+      insights.unusual.push({ cat, thisWeek, avg: 0, mult: null });
+    }
+  }
+
+  // 3. Budget overruns and pacing
+  const dayOfMonth = today.getDate();
+  const daysInMonth = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
+  const pace = dayOfMonth / daysInMonth;
+  for (const cat of CATEGORIES) {
+    const target = state.budgets[cat] || 0;
+    if (!target) continue;
+    const actual = metrics.catSpend[cat] || 0;
+    if (actual > target) insights.overruns.push({ cat, kind: "over", actual, target, delta: actual - target });
+    else if (actual > target * pace * 1.15 && actual > 25)
+      insights.overruns.push({ cat, kind: "pacing", actual, target, projected: pace > 0 ? actual / pace : actual });
+  }
+
+  // 4. Savings opportunities
+  const subMonthly = state.subs.reduce((a, s) => a + (s.cycle === "yearly" ? s.amount / 12 : s.amount), 0);
+  if (subMonthly > 0)
+    insights.savings.push(`Subscriptions run ${usd(subMonthly)}/month (${usd(subMonthly * 12, { cents: false })}/year). Cancelling even one or two you rarely use compounds quietly.`);
+  // frequent small merchants (last 30 days)
+  const merchant = {};
+  for (const t of tx.filter((x) => x.amount < 0 && x.amount > -30 && inWindow(x, ago(30), tomorrow))) {
+    const key = t.desc.replace(/\s+#?\d+$/, "");
+    merchant[key] = merchant[key] || { n: 0, total: 0 };
+    merchant[key].n += 1; merchant[key].total -= t.amount;
+  }
+  const habit = Object.entries(merchant).filter(([, v]) => v.n >= 3).sort((a, b) => b[1].total - a[1].total)[0];
+  if (habit)
+    insights.savings.push(`${habit[0]} showed up ${habit[1].n} times in 30 days for ${usd(habit[1].total)} total — a small habit worth a look if you're trimming.`);
+  if (metrics.income > 0 && metrics.savingsRate < 20)
+    insights.savings.push(`Savings rate is ${metrics.savingsRate.toFixed(0)}% this month. Moving it toward 20% means keeping roughly ${usd(Math.max(0, metrics.income * 0.2 - (metrics.income - metrics.spending)))} more.`);
+  if (metrics.income > 0 && metrics.savingsRate >= 20)
+    insights.savings.push(`Savings rate is ${metrics.savingsRate.toFixed(0)}% — ahead of the common 20% guideline. Consider sweeping the surplus to savings or investments before it drifts.`);
+
+  return insights;
+}
+
+function Insights({ state, metrics }) {
+  const ins = useMemo(() => buildInsights(state, metrics), [state, metrics]);
+  const weekRange = (() => {
+    const end = new Date(); const start = new Date(); start.setDate(end.getDate() - 6);
+    const f = (d) => d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+    return `${f(start)} – ${f(end)}`;
+  })();
+
+  const Memo = ({ label, tone = "muted", children }) => (
+    <div className="cfo-ledger-row py-3">
+      <div className="flex items-start gap-3">
+        <div style={{ width: 4, alignSelf: "stretch", borderRadius: 4, background: tone === "red" ? T.red : tone === "amber" ? T.amber : tone === "green" ? T.green : T.line }} />
+        <div>
+          <div className="cfo-eyebrow">{label}</div>
+          <div className="text-sm mt-1 leading-relaxed">{children}</div>
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="space-y-5">
+      <SectionTitle eyebrow="Weekly memo" title="Insights" />
+      <Card>
+        <div className="pb-3 mb-1" style={{ borderBottom: `2px solid ${T.pine}` }}>
+          <div className="cfo-eyebrow">Memo · from your CFO · week of {weekRange}</div>
+          <div className="text-sm mt-2">
+            You spent <strong className="cfo-num">{usd(ins.weekSpend)}</strong> across {ins.weekCount} transactions this week.
+          </div>
+        </div>
+
+        {ins.weekCount === 0 ? (
+          <EmptyNote text="No spending recorded in the last 7 days — import recent transactions to generate this week's memo." />
+        ) : (
+          <>
+            {ins.largest && (
+              <Memo label="Largest spending category" tone="green">
+                <strong>{ins.largest.cat}</strong> led the week at <span className="cfo-num">{usd(ins.largest.amt)}</span> — {ins.largest.share.toFixed(0)}% of all spending.
+              </Memo>
+            )}
+
+            {ins.unusual.length > 0 ? ins.unusual.map((u) => (
+              <Memo key={u.cat} label="Unusual spending" tone="amber">
+                <strong>{u.cat}</strong> hit <span className="cfo-num">{usd(u.thisWeek)}</span> this week{u.mult
+                  ? <> — about {u.mult.toFixed(1)}× your trailing 4-week average of <span className="cfo-num">{usd(u.avg)}</span>.</>
+                  : <>, a category with essentially no spend in the prior month.</>} Worth confirming it's expected.
+              </Memo>
+            )) : (
+              <Memo label="Unusual spending" tone="green">Nothing out of pattern — every category tracked close to its recent average.</Memo>
+            )}
+
+            {ins.overruns.length > 0 ? ins.overruns.map((o) => (
+              <Memo key={o.cat} label="Budget watch" tone={o.kind === "over" ? "red" : "amber"}>
+                {o.kind === "over"
+                  ? <><strong>{o.cat}</strong> is over budget: <span className="cfo-num">{usd(o.actual)}</span> against a <span className="cfo-num">{usd(o.target)}</span> target ({usd(o.delta)} over).</>
+                  : <><strong>{o.cat}</strong> is pacing hot: <span className="cfo-num">{usd(o.actual)}</span> so far projects to roughly <span className="cfo-num">{usd(o.projected)}</span> by month-end vs a <span className="cfo-num">{usd(o.target)}</span> target.</>}
+              </Memo>
+            )) : (
+              <Memo label="Budget watch" tone="green">All categories with targets are on pace for the month.</Memo>
+            )}
+
+            {ins.savings.map((s, i) => (
+              <Memo key={i} label="Opportunity to save" tone="muted">{s}</Memo>
+            ))}
+          </>
+        )}
+      </Card>
+      <div className="text-xs" style={{ color: T.muted }}>
+        Insights are generated from your imported data and simple pattern rules — a starting point for your own judgment, not financial advice.
+      </div>
+    </div>
+  );
+}
+
+/* ----------------------------- shell ------------------------------ */
+
+const NAV = [
+  { key: "dashboard", label: "Dashboard", icon: "◧" },
+  { key: "transactions", label: "Transactions", icon: "≣" },
+  { key: "budget", label: "Budget", icon: "◔" },
+  { key: "networth", label: "Net worth", icon: "⬆" },
+  { key: "subs", label: "Subscriptions", icon: "↻" },
+  { key: "insights", label: "Insights", icon: "✳" },
+];
+
+export default function PersonalCFO() {
+  const [state, setState] = useState(null);
+  const [page, setPage] = useState("dashboard");
+  const [saveNote, setSaveNote] = useState("");
+  const saveTimer = useRef(null);
+
+  useEffect(() => {
+    (async () => {
+      const loaded = await loadState();
+      setState(loaded || EMPTY_STATE);
+    })();
+  }, []);
+
+  const persist = useCallback((next) => {
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(async () => {
+      try {
+        await window.storage.set(STORE_KEY, JSON.stringify(next));
+        setSaveNote("Saved");
+        setTimeout(() => setSaveNote(""), 1500);
+      } catch (e) {
+        setSaveNote("Save failed — changes held in memory");
+      }
+    }, 600);
+  }, []);
+
+  const update = useCallback((fn) => {
+    setState((prev) => {
+      const next = typeof fn === "function" ? fn(prev) : fn;
+      persist(next);
+      return next;
+    });
+  }, [persist]);
+
+  const metrics = useMemo(() => {
+    if (!state) return null;
+    const mk = monthKey(todayISO());
+    const monthTx = state.transactions.filter((t) => monthKey(t.date) === mk);
+    const income = monthTx.filter((t) => t.amount > 0).reduce((a, t) => a + t.amount, 0);
+    const spending = monthTx.filter((t) => t.amount < 0).reduce((a, t) => a - t.amount, 0);
+    const catSpend = {};
+    for (const t of monthTx) if (t.amount < 0) catSpend[t.category] = (catSpend[t.category] || 0) - t.amount;
+    const netWorth =
+      state.accounts.checking + state.accounts.savings + state.accounts.investment +
+      state.assets.reduce((a, x) => a + x.value, 0) -
+      state.liabilities.reduce((a, x) => a + x.value, 0);
+    const savingsRate = income > 0 ? ((income - spending) / income) * 100 : 0;
+    const monthLabel = new Date().toLocaleDateString("en-US", { month: "long" });
+    return { income, spending, catSpend, netWorth, savingsRate, monthLabel };
+  }, [state]);
+
+  if (!state) {
+    return (
+      <div className="cfo-root min-h-screen flex items-center justify-center" style={{ background: T.paper }}>
+        <GlobalStyle />
+        <div className="cfo-eyebrow">Opening the books…</div>
+      </div>
+    );
+  }
+
+  const isEmpty = state.transactions.length === 0 && state.subs.length === 0 &&
+    state.accounts.checking === 0 && state.accounts.savings === 0 && state.accounts.investment === 0;
+
+  const pageEl = {
+    dashboard: <Dashboard state={state} metrics={metrics} setPage={setPage} />,
+    transactions: <Transactions state={state} update={update} />,
+    budget: <Budget state={state} update={update} metrics={metrics} />,
+    networth: <NetWorth state={state} update={update} metrics={metrics} />,
+    subs: <Subscriptions state={state} update={update} />,
+    insights: <Insights state={state} metrics={metrics} />,
+  }[page];
+
+  return (
+    <div className="cfo-root min-h-screen" style={{ background: T.paper }}>
+      <GlobalStyle />
+      <div className="mx-auto flex" style={{ maxWidth: 1180 }}>
+        {/* Sidebar — desktop */}
+        <aside className="hidden md:flex flex-col gap-1 p-4 sticky top-0 self-start" style={{ width: 210, height: "100vh" }}>
+          <div className="px-2 py-3 mb-2">
+            <div className="font-bold text-lg" style={{ letterSpacing: "-0.02em" }}>Personal CFO</div>
+            <div className="cfo-eyebrow mt-0.5">Your money, on the record</div>
+          </div>
+          {NAV.map((n) => (
+            <button key={n.key} className={`cfo-tab ${page === n.key ? "active" : ""}`} onClick={() => setPage(n.key)}>
+              <span className="mr-2" aria-hidden>{n.icon}</span>{n.label}
+            </button>
+          ))}
+          <div className="mt-auto px-2 pb-2 text-xs cfo-num" style={{ color: T.muted, minHeight: 18 }}>{saveNote}</div>
+        </aside>
+
+        {/* Main */}
+        <main className="flex-1 p-4 md:p-6 pb-24 md:pb-8 min-w-0">
+          {/* Mobile header */}
+          <div className="md:hidden mb-4 flex items-center justify-between">
+            <div>
+              <div className="font-bold text-lg">Personal CFO</div>
+              <div className="cfo-eyebrow">{NAV.find((n) => n.key === page).label}</div>
+            </div>
+            <div className="text-xs cfo-num" style={{ color: T.muted }}>{saveNote}</div>
+          </div>
+
+          {isEmpty && (
+            <div className="cfo-card p-5 mb-5" style={{ borderStyle: "dashed" }}>
+              <div className="font-medium">Fresh books</div>
+              <p className="text-sm mt-1" style={{ color: T.muted }}>
+                Start by importing a CSV on the Transactions page and setting your account balances on the Net worth page — or load sample data to explore how everything works first.
+              </p>
+              <button className="cfo-btn cfo-btn-primary mt-3" onClick={() => update(makeSampleData())}>
+                Load sample data
+              </button>
+            </div>
+          )}
+
+          {pageEl}
+        </main>
+      </div>
+
+      {/* Bottom nav — mobile */}
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 flex justify-around px-1 py-1.5"
+        style={{ background: T.card, borderTop: `1px solid ${T.line}` }}>
+        {NAV.map((n) => (
+          <button key={n.key} onClick={() => setPage(n.key)}
+            className="flex flex-col items-center gap-0.5 px-2 py-1 rounded-lg"
+            style={{ background: "transparent", border: "none", color: page === n.key ? T.pine : T.muted, fontWeight: page === n.key ? 700 : 400, fontSize: 10, cursor: "pointer" }}>
+            <span style={{ fontSize: 16 }} aria-hidden>{n.icon}</span>
+            {n.label.split(" ")[0]}
+          </button>
+        ))}
+      </nav>
+    </div>
+  );
+}
